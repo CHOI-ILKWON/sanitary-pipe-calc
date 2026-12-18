@@ -503,16 +503,21 @@ function allowFrictionCalc(){
   if(!(worst.s>0)) return Object.assign({},worst,{s:null,raw:worst.s,reason:'short'});
   return worst;
 }
-function wsfuPipe(q){
-  if(!(q>0)) return 0;
+// 관경표 초과 — 2026-12-19 외부 검토 P-01~P-04: 표 끝까지 조건을 못 맞추면 조용히 최대 관경을 내지 않는다.
+//   *Sel() 은 {d, over} 를 낸다. over=true 면 d 는 표 끝값(급수 150A · 배수 300A)으로, 상위 구간 계산(Math.max 등)이
+//   깨지지 않게 남겨 두는 값일 뿐 선정값이 아니다 — 화면·계산서에는 「선정 불가(표 초과)」로 표시한다 (psr·psx).
+const PIPE_OVER_TXT='선정 불가(표 초과)';
+function wsfuPipeSel(q){
+  if(!(q>0)) return {d:0,over:false};
   const mat=pipeMat(), vmax=WS_VMAX, af=allowFriction(), s=af.s;
   for(const d of PIPE_SIZES_ALL){
     if(velocityMat(q,d,mat)>vmax+1e-9) continue;
     if(s!=null && frictionLossKPa(q,d,1,mat)>s+1e-12) continue;
-    return d;
+    return {d,over:false};
   }
-  return 150;
+  return {d:PIPE_SIZES_ALL[PIPE_SIZES_ALL.length-1],over:true};   // 모든 관경이 유속·마찰에서 탈락
 }
+function wsfuPipe(q){ return wsfuPipeSel(q).d; }
 // 허용마찰 표시문 (화면·계산서 공용)
 function afText(){
   const af=allowFriction(), K=(S.pressure&&+S.pressure.kPipe>0)?+S.pressure.kPipe:K_PIPE_DEFAULT;
@@ -568,31 +573,34 @@ const DR_MAIN_TBL=[
 ];
 
 // 수평지관(층별 횡주관·화장실 내부)
-function branchPipe(d){
-  if(d<=0) return 0;
-  for(const r of DR_TBL) if(d<=r[1]) return r[0];
-  return 300;
+function branchPipeSel(d){
+  if(d<=0) return {d:0,over:false};
+  for(const r of DR_TBL) if(d<=r[1]) return {d:r[0],over:false};
+  return {d:300,over:true};   // 표 4.1-5 수평지관 끝(300A 3,900 DFU) 초과
 }
+function branchPipe(d){ return branchPipeSel(d).d; }
 const sewPipe=branchPipe, wstPipe=branchPipe;   // 기존 호출부 호환
 
 // 수직관(입상관) — intervals=분기 층수, per=1개 분기층당 최대 부하단위
-function stackPipe(d,intervals,per){
-  if(d<=0) return 0;
+function stackPipeSel(d,intervals,per){
+  if(d<=0) return {d:0,over:false};
   const few=(intervals||0)<=3;
   for(const r of DR_TBL){
     const cap=few?r[2]:r[3];
-    if(d<=cap && (few || (per||0)<=r[4])) return r[0];
+    if(d<=cap && (few || (per||0)<=r[4])) return {d:r[0],over:false};
   }
-  return 300;
+  return {d:300,over:true};   // 표 4.1-5 수직관 합계 또는 1개 분기층당 상한 초과
 }
+function stackPipe(d,intervals,per){ return stackPipeSel(d,intervals,per).d; }
 
 // 건물배수 수평주관 — slope 는 DR_SLOPES 의 인덱스
-function mainDrainPipe(d,slopeIdx){
-  if(d<=0) return 0;
+function mainDrainPipeSel(d,slopeIdx){
+  if(d<=0) return {d:0,over:false};
   const i=1+(slopeIdx==null?1:slopeIdx);   // 열 오프셋(0번은 호칭경)
-  for(const r of DR_MAIN_TBL) if(r[i]>0 && d<=r[i]) return r[0];
-  return 300;
+  for(const r of DR_MAIN_TBL) if(r[i]>0 && d<=r[i]) return {d:r[0],over:false};
+  return {d:300,over:true};   // 표 4.1-4 그 구배 열의 300A 상한 초과
 }
+function mainDrainPipe(d,slopeIdx){ return mainDrainPipeSel(d,slopeIdx).d; }
 // 기준: DR-003 — 오수관 최소관경. 대변기 배수는 80A(DN80, 구 호칭 75A) 로 받되 담당 대변기 수에 한도가 있다.
 //   KDS 31 30 25 표 4.1-5 주 — 80A 수평지관은 대변기 2개 이내, 수직관은 6개 이내.
 //   건물배수 수평주관(표 4.1-4)도 80A 는 대변기 2개 이내로 본다.
@@ -604,6 +612,9 @@ const WC75_MAX={branch:2, stack:6, main:2};
 //   소변기 트랩은 벽걸이형 40A·스톨형 50A(원 엑셀 배수기구단위법) — 종전 dc 75 로 1개도 75A 가 나왔다.
 function sewMin(wc,kind){ if(!(wc>0)) return 50; return wc<=(WC75_MAX[kind||'branch']||2)?80:100; }
 function ps(p){ return p ? p+'A' : 'N/A' }
+// 관경표 초과 구간 표시 — r.over[k] (k = cw·hw·sew·wst). 화면은 빨간 글씨, 계산서(엑셀)는 글자로
+function psr(r,k){ return (r&&r.over&&r.over[k])?`<span style="color:var(--red);font-weight:700" title="관경표·허용부하를 넘어 고를 관경이 없습니다 — 계통을 나누거나 표 밖 검토">⚠ ${PIPE_OVER_TXT}</span>`:ps(r?r[k+'Pipe']:0); }
+function psx(r,k){ return (r&&r.over&&r.over[k])?`${PIPE_OVER_TXT} — 표 끝값 ${ps(r[k+'Pipe'])} 은 선정값 아님`:ps(r?r[k+'Pipe']:0); }
 
 // ── Calc (tree-based, used internally) ────────────────────────────────────────
 // sepHot: 이 존이 중앙급탕(급수·급탕 별도 배관)이면 true — 온수기구의 급수 WSFU 를 3/4 로 (매뉴얼 표 9 주 2).
@@ -792,7 +803,7 @@ function newAcc(){return {fvCw:0,genCw:0,fvHw:0,genHw:0,fvCnt:0,genCnt:0,hwFvCnt
   contCw:0,contHw:0,contCnt:0,
   fvEq:0,genEq:0,fvHwEq:0,genHwEq:0,contEq:0,contHwEq:0,
   wsCw:0,wsHw:0,fvAll:0,qcCnt:0,cwN:0,hwN:0,mCwEq:0,mHwEq:0,mCwW:0,mHwW:0,
-  sewRaw:0,wstRaw:0,sewCnt:0,wstCnt:0,wcCnt:0,mCw:0,mHw:0,mSew:0,mWst:0,mKPa:0};}
+  sewRaw:0,wstRaw:0,sewCnt:0,wstCnt:0,wcCnt:0,mCw:0,mHw:0,mSew:0,mWst:0,mKPa:0,overAny:false};}
 function accAdd(a,r,skipHot){
   a.fvCw+=r.fvCw; a.genCw+=r.genCw; a.fvCnt+=r.fvCnt; a.genCnt+=r.genCnt;
   a.contCw+=r.contCw||0; a.contCnt+=r.contCnt||0; if(!skipHot)a.contHw+=r.contHw||0;
@@ -807,6 +818,7 @@ function accAdd(a,r,skipHot){
   if(!skipHot){a.mHwEq=Math.max(a.mHwEq,r.hwPipeEq||0); a.mHwW=Math.max(a.mHwW,r.hwPipeW||0);}
   a.mKPa=Math.max(a.mKPa,r.mKPa||0);
   a.mSew=Math.max(a.mSew,r.sewPipe); a.mWst=Math.max(a.mWst,r.wstPipe);
+  a.overAny=a.overAny||!!r.overAny;   // 하류 어딘가에 관경표 초과 구간이 있음 (MAIN 결과 경고용)
 }
 // kind: 'branch'(수평지관·기본) | 'stack'(입상관) | 'main'(건물배수 수평주관)
 // opt : {intervals, perSew, perWst} — 입상관에서 분기 층수·1개 층당 부하
@@ -814,16 +826,17 @@ function accResult(a,kind,opt){
   kind=kind||'branch'; opt=opt||{};
   const s=suppSimult(a);
   const sD=a.sewRaw, wD=a.wstRaw;          // 기준: DR-002 — DFU 합계를 그대로 쓴다
-  let sRaw,wRaw;
+  let sSel,wSel;
   if(kind==='stack'){                      // 기준: DR-003 표 4.1-5 수직관 열
-    sRaw=stackPipe(sD,opt.intervals,opt.perSew);
-    wRaw=stackPipe(wD,opt.intervals,opt.perWst);
+    sSel=stackPipeSel(sD,opt.intervals,opt.perSew);
+    wSel=stackPipeSel(wD,opt.intervals,opt.perWst);
   }else if(kind==='main'){                 // 기준: DR-005 표 4.1-4 구배별
-    sRaw=mainDrainPipe(sD,S.drSlope);
-    wRaw=mainDrainPipe(wD,S.drSlope);
+    sSel=mainDrainPipeSel(sD,S.drSlope);
+    wSel=mainDrainPipeSel(wD,S.drSlope);
   }else{                                   // 기준: DR-003 표 4.1-5 수평지관 열
-    sRaw=branchPipe(sD); wRaw=branchPipe(wD);
+    sSel=branchPipeSel(sD); wSel=branchPipeSel(wD);
   }
+  const sRaw=sSel.d, wRaw=wSel.d;
   const sp=sD>0?Math.max(sRaw,a.mSew,sewMin(a.wcCnt,kind)):0;
   const wp=wD>0?Math.max(wRaw,a.mWst,50):0;
   // 비교용 두 방식 — 고시·KDS(WSFU) / 관균등표(사내 관행). 각자 자기 하류 최대관경과 역전 금지
@@ -833,7 +846,12 @@ function accResult(a,kind,opt){
   const cwPipeEq=s.cwQc>0?Math.max(eqPipe(s.cwE),a.mCwEq):0;
   const hwPipeEq=s.hwQc>0?Math.max(eqPipe(s.hwE),a.mHwEq):0;
   const mode=cwSizeMode();
-  return Object.assign({},a,{
+  // 관경표 초과 — 급수·급탕은 WSFU 방식에서 이 구간이 유속·마찰로 관경을 고를 때만 (기구 1개 구간은 KDS 표 4.5-1 값)
+  const WS_LAST=PIPE_SIZES_ALL[PIPE_SIZES_ALL.length-1];
+  const wsOv=(q,n)=>mode==='wsfu'&&q>0&&n!==1&&supplyPipe(q,0)===WS_LAST&&wsfuPipeSel(q).over;   // 끝값일 때만 다시 확인
+  const over={cw:wsOv(s.cwQ,a.cwN), hw:wsOv(s.hwQ,a.hwN), sew:sD>0&&sSel.over, wst:wD>0&&wSel.over};
+  const overAny=a.overAny||over.cw||over.hw||over.sew||over.wst;
+  return Object.assign({},a,{over, overAny,
     cwQ:s.cwQ, hwQ:s.hwQ, cwSimultF:s.cwF, hwSimultF:s.hwF,
     cwCnt:a.fvCnt+a.genCnt+(a.contCnt||0), hwCnt:a.hwFvCnt+a.hwGenCnt,
     contCw:a.contCw||0, contHw:a.contHw||0, contCnt:a.contCnt||0,
@@ -1153,10 +1171,10 @@ function renderSidebar(){
       <div class="zone-card-floor">${z.floor}</div>
       ${summary?`<div class="zone-card-fx">${esc(summary)}</div>`:''}
       <div class="zone-card-badges">
-        <span class="badge ${r.cwPipe?'badge-cw':'badge-na'}">${ps(r.cwPipe)}</span>
-        <span class="badge ${r.hwPipe?'badge-hw':'badge-na'}">${ps(r.hwPipe)}</span>
-        <span class="badge ${r.sewPipe?'badge-sew':'badge-na'}">${ps(r.sewPipe)}</span>
-        <span class="badge ${r.wstPipe?'badge-wst':'badge-na'}">${ps(r.wstPipe)}</span>
+        <span class="badge ${r.cwPipe?'badge-cw':'badge-na'}">${psr(r,'cw')}</span>
+        <span class="badge ${r.hwPipe?'badge-hw':'badge-na'}">${psr(r,'hw')}</span>
+        <span class="badge ${r.sewPipe?'badge-sew':'badge-na'}">${psr(r,'sew')}</span>
+        <span class="badge ${r.wstPipe?'badge-wst':'badge-na'}">${psr(r,'wst')}</span>
       </div></div>`;
   }
   el.innerHTML=h;
@@ -1174,10 +1192,10 @@ function zoneFxWarn(z){
 function cmpLabel(){ return cwSizeMode()==='equiv'?'WSFU':'관균등'; }
 function cmpTxt(d){ return (d&&cwSizeMode()!=='flow')?` · ${cmpLabel()} ${ps(d)}`:''; }
 function chipsHTML(r){
-  return `<div class="chip"><span class="chip-lbl">급수</span><span class="chip-val" style="color:var(--accent)">${ps(r.cwPipe)}</span><span class="chip-lbl">${r.cwQ.toFixed(1)} L/min${cmpTxt(r.cwPipeAlt)}</span></div>
-  <div class="chip"><span class="chip-lbl">급탕</span><span class="chip-val" style="color:var(--hot)">${ps(r.hwPipe)}</span><span class="chip-lbl">${r.hwQ.toFixed(1)} L/min${cmpTxt(r.hwPipeAlt)}</span></div>
-  <div class="chip"><span class="chip-lbl">오수관</span><span class="chip-val" style="color:var(--red)">${ps(r.sewPipe)}</span><span class="chip-lbl">${r.sewDFU} DFU</span></div>
-  <div class="chip"><span class="chip-lbl">배수관</span><span class="chip-val" style="color:var(--drain)">${ps(r.wstPipe)}</span><span class="chip-lbl">${r.wstDFU} DFU</span></div>`;
+  return `<div class="chip"><span class="chip-lbl">급수</span><span class="chip-val" style="color:var(--accent)">${psr(r,'cw')}</span><span class="chip-lbl">${r.cwQ.toFixed(1)} L/min${cmpTxt(r.cwPipeAlt)}</span></div>
+  <div class="chip"><span class="chip-lbl">급탕</span><span class="chip-val" style="color:var(--hot)">${psr(r,'hw')}</span><span class="chip-lbl">${r.hwQ.toFixed(1)} L/min${cmpTxt(r.hwPipeAlt)}</span></div>
+  <div class="chip"><span class="chip-lbl">오수관</span><span class="chip-val" style="color:var(--red)">${psr(r,'sew')}</span><span class="chip-lbl">${r.sewDFU} DFU</span></div>
+  <div class="chip"><span class="chip-lbl">배수관</span><span class="chip-val" style="color:var(--drain)">${psr(r,'wst')}</span><span class="chip-lbl">${r.wstDFU} DFU</span></div>`;
 }
 
 // ── P&ID Pipe Editor ───────────────────────────────────────────────────────────
@@ -1617,8 +1635,8 @@ function connZoneList(elId,isCW){
       <div style="font-size:11px;color:var(--text2);margin-bottom:4px">${z.floor||'층 미입력'}</div>
       <div style="display:flex;gap:4px;flex-wrap:wrap">
         ${isCW
-          ?`<span class="badge ${r.cwPipe?'badge-cw':'badge-na'}">${ps(r.cwPipe)}</span><span class="badge ${r.hwPipe?'badge-hw':'badge-na'}">${ps(r.hwPipe)}</span>`
-          :`<span class="badge ${r.sewPipe?'badge-sew':'badge-na'}">${ps(r.sewPipe)}</span><span class="badge ${r.wstPipe?'badge-wst':'badge-na'}">${ps(r.wstPipe)}</span>`
+          ?`<span class="badge ${r.cwPipe?'badge-cw':'badge-na'}">${psr(r,'cw')}</span><span class="badge ${r.hwPipe?'badge-hw':'badge-na'}">${psr(r,'hw')}</span>`
+          :`<span class="badge ${r.sewPipe?'badge-sew':'badge-na'}">${psr(r,'sew')}</span><span class="badge ${r.wstPipe?'badge-wst':'badge-na'}">${psr(r,'wst')}</span>`
         }
       </div></div>`;
   }
@@ -1653,10 +1671,10 @@ function connMain(elId,type){
           <input class="group-name-inp" value="${esc(fl.name)}" onchange="setFloorName('${type}','${fl.id}',this.value)">
           <div style="display:flex;gap:4px;flex-wrap:wrap">
             ${isCW
-              ?`<span class="badge badge-cw">${ps(fr.cwPipe)} · ${fr.cwQ.toFixed(1)}L/min</span>
-                <span class="badge badge-hw">${ps(fr.hwPipe)} · ${fr.hwQ.toFixed(1)}L/min</span>`
-              :`<span class="badge badge-sew">${ps(fr.sewPipe)} · ${fr.sewDFU.toFixed(1)}DFU</span>
-                <span class="badge badge-wst">${ps(fr.wstPipe)} · ${fr.wstDFU.toFixed(1)}DFU</span>`
+              ?`<span class="badge badge-cw">${psr(fr,'cw')} · ${fr.cwQ.toFixed(1)}L/min</span>
+                <span class="badge badge-hw">${psr(fr,'hw')} · ${fr.hwQ.toFixed(1)}L/min</span>`
+              :`<span class="badge badge-sew">${psr(fr,'sew')} · ${fr.sewDFU.toFixed(1)}DFU</span>
+                <span class="badge badge-wst">${psr(fr,'wst')} · ${fr.wstDFU.toFixed(1)}DFU</span>`
             }
           </div>
           <button class="btn btn-danger btn-sm ml" onclick="delFloor('${type}','${fl.id}')">삭제</button>
@@ -1697,11 +1715,11 @@ function connMain(elId,type){
           <input class="group-name-inp" value="${esc(ri.name)}" onchange="setRiserName('${type}','${ri.id}',this.value)">
           <div style="display:flex;gap:4px;flex-wrap:wrap">
             ${isCW
-              ?`<span class="badge badge-cw">${ps(rr.cwPipe)} · ${rr.cwQ.toFixed(1)}L/min</span>
-                <span class="badge badge-hw">${ps(rr.hwPipe)} · ${rr.hwQ.toFixed(1)}L/min</span>
+              ?`<span class="badge badge-cw">${psr(rr,'cw')} · ${rr.cwQ.toFixed(1)}L/min</span>
+                <span class="badge badge-hw">${psr(rr,'hw')} · ${rr.hwQ.toFixed(1)}L/min</span>
                 ${rr.cnt>=2?`<span class="badge badge-na">동시사용계수 ${((rr.cwSimultF||1)*100).toFixed(0)}%</span>`:''}`
-              :`<span class="badge badge-sew">${ps(rr.sewPipe)} · ${rr.sewDFU.toFixed(1)}DFU</span>
-                <span class="badge badge-wst">${ps(rr.wstPipe)} · ${rr.wstDFU.toFixed(1)}DFU</span>
+              :`<span class="badge badge-sew">${psr(rr,'sew')} · ${rr.sewDFU.toFixed(1)}DFU</span>
+                <span class="badge badge-wst">${psr(rr,'wst')} · ${rr.wstDFU.toFixed(1)}DFU</span>
                 <span class="badge badge-na">수직관 표 · 분기층 ${rr.intervals||0}${(rr.intervals||0)>3?` · 층당 최대 ${Math.max(rr.perSew||0,rr.perWst||0).toFixed(0)}DFU`:''}</span>`
             }
           </div>
@@ -1863,14 +1881,15 @@ function renderResult(){
     <span style="font-size:11px;color:var(--text2)">급수방식: <b style="color:var(--warn)">${locLabel}</b></span>
   </div>
   <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
-    <div class="chip"><span class="chip-lbl">급수 MAIN관&nbsp;</span><span class="chip-val" style="color:var(--accent)">${ps(cm.cwPipe)}</span><span class="chip-lbl">&nbsp;${cm.cwQ.toFixed(1)} L/min${cmpTxt(cm.cwPipeAlt)}</span></div>
-    <div class="chip"><span class="chip-lbl">급탕 MAIN관&nbsp;</span><span class="chip-val" style="color:var(--hot)">${ps(cm.hwPipe)}</span><span class="chip-lbl">&nbsp;${cm.hwQ.toFixed(1)} L/min${cmpTxt(cm.hwPipeAlt)}</span></div>
-    <div class="chip"><span class="chip-lbl">오수 MAIN관&nbsp;</span><span class="chip-val" style="color:var(--red)">${ps(dm.sewPipe)}</span><span class="chip-lbl">&nbsp;${dm.sewDFU.toFixed(1)} DFU</span></div>
-    <div class="chip"><span class="chip-lbl">배수 MAIN관&nbsp;</span><span class="chip-val" style="color:var(--drain)">${ps(dm.wstPipe)}</span><span class="chip-lbl">&nbsp;${dm.wstDFU.toFixed(1)} DFU</span></div>
+    <div class="chip"><span class="chip-lbl">급수 MAIN관&nbsp;</span><span class="chip-val" style="color:var(--accent)">${psr(cm,'cw')}</span><span class="chip-lbl">&nbsp;${cm.cwQ.toFixed(1)} L/min${cmpTxt(cm.cwPipeAlt)}</span></div>
+    <div class="chip"><span class="chip-lbl">급탕 MAIN관&nbsp;</span><span class="chip-val" style="color:var(--hot)">${psr(cm,'hw')}</span><span class="chip-lbl">&nbsp;${cm.hwQ.toFixed(1)} L/min${cmpTxt(cm.hwPipeAlt)}</span></div>
+    <div class="chip"><span class="chip-lbl">오수 MAIN관&nbsp;</span><span class="chip-val" style="color:var(--red)">${psr(dm,'sew')}</span><span class="chip-lbl">&nbsp;${dm.sewDFU.toFixed(1)} DFU</span></div>
+    <div class="chip"><span class="chip-lbl">배수 MAIN관&nbsp;</span><span class="chip-val" style="color:var(--drain)">${psr(dm,'wst')}</span><span class="chip-lbl">&nbsp;${dm.wstDFU.toFixed(1)} DFU</span></div>
     <div class="chip"><span class="chip-lbl">오수 통기&nbsp;</span><span class="chip-val" style="color:var(--red)">${ps(dm.sewVent||0)}</span><span class="chip-lbl">&nbsp;개략</span></div>
     <div class="chip"><span class="chip-lbl">배수 통기&nbsp;</span><span class="chip-val" style="color:var(--drain)">${ps(dm.wstVent||0)}</span><span class="chip-lbl">&nbsp;개략</span></div>
   </div>
-  <div style="font-size:10.5px;color:var(--text2);margin:-4px 0 10px">급수 MAIN관 ${ps(cm.cwPipe)} — 밸브 앱은 이 관경을 <b>펌프 흡입·토출·저수조 출구</b>에도 씁니다 (저장 파일로 넘어감).</div>
+  ${(cm.overAny||dm.overAny)?`<div style="margin:-4px 0 10px;padding:8px 10px;border:1.5px solid var(--red);border-radius:6px;color:var(--red);font-size:11.5px;line-height:1.6"><b>⚠ 관경표 초과 구간이 있습니다 — 「${PIPE_OVER_TXT}」</b> 로 표시한 구간은 ${cm.overAny?'급수·급탕 유속·허용마찰을 만족하는 관경이 150A 까지 없고':''}${cm.overAny&&dm.overAny?', ':''}${dm.overAny?'오배수 부하가 KDS 31 30 25 표 4.1-4·4.1-5 의 300A 허용부하를 넘습니다':''}. 표 끝값은 상위 구간 계산을 잇기 위한 값일 뿐 선정값이 아닙니다 — 계통(입상관·존)을 나누거나 표 밖 검토를 하세요.</div>`:''}
+  <div style="font-size:10.5px;color:var(--text2);margin:-4px 0 10px">급수 MAIN관 ${psr(cm,'cw')} — 밸브 앱은 이 관경을 <b>펌프 흡입·토출·저수조 출구</b>에도 씁니다 (저장 파일로 넘어감).</div>
   <div style="font-size:10.5px;color:var(--text2);margin-bottom:12px">
     ${cwSizeMode()==='wsfu'?`급수 WSFU ${cm.wsCwR} → ${cm.cwQw.toFixed(0)} L/min${(cm.fvAll||0)>0?' (세정밸브형 열)':' (세정탱크형 열)'} · 급탕 WSFU ${cm.wsHwR} → ${cm.hwQw.toFixed(0)} L/min ·
       ${cm.wsOver?'<span style="color:var(--red)">⚠ WSFU 10,000 초과 — 표 10 끝값을 썼습니다 ·</span> ':''}${wsfuBasisText()}<br>
@@ -2588,40 +2607,40 @@ function exportCSV(){
   rows.push(['[존별 관경]','층','급수 L/min','급수관','급탕 L/min','급탕관','오수 DFU','오수관','잡배수 DFU','잡배수관','기구 구성','비교('+cmpLabel()+') 급수관','비교('+cmpLabel()+') 급탕관']);
   for(const z of S.zones){
     const r=calcZone(z);
-    rows.push([z.name,z.floor||'',r.cwQ.toFixed(1),ps(r.cwPipe),
-      z.elecHW?'—':r.hwQ.toFixed(1),z.elecHW?'전기온수기':ps(r.hwPipe),
-      r.sewDFU,ps(r.sewPipe),r.wstDFU,ps(r.wstPipe),zoneFxSummaryCard(z)||'',ps(r.cwPipeAlt),z.elecHW?'—':ps(r.hwPipeAlt)]);
+    rows.push([z.name,z.floor||'',r.cwQ.toFixed(1),psx(r,'cw'),
+      z.elecHW?'—':r.hwQ.toFixed(1),z.elecHW?'전기온수기':psx(r,'hw'),
+      r.sewDFU,psx(r,'sew'),r.wstDFU,psx(r,'wst'),zoneFxSummaryCard(z)||'',ps(r.cwPipeAlt),z.elecHW?'—':ps(r.hwPipeAlt)]);
   }
   if(S.cw.floors.length){
     rows.push([]);
     rows.push(['[급수/급탕 층별]','급수 L/min','급수관','급탕 L/min','급탕관']);
     for(const f of S.cw.floors){const r=calcFloor(f,'cw');
-      rows.push([f.name,r.cwQ.toFixed(1),ps(r.cwPipe),r.hwQ.toFixed(1),ps(r.hwPipe)]);}
+      rows.push([f.name,r.cwQ.toFixed(1),psx(r,'cw'),r.hwQ.toFixed(1),psx(r,'hw')]);}
   }
   if(S.cw.risers.length){
     rows.push([]);
     rows.push(['[급수/급탕 입상관]','급수 L/min','급수관','급탕 L/min','급탕관','급수 동시율','급탕 동시율']);
     for(const ri of S.cw.risers){const r=calcRiser(ri,'cw');
-      rows.push([ri.name,r.cwQ.toFixed(1),ps(r.cwPipe),r.hwQ.toFixed(1),ps(r.hwPipe),
+      rows.push([ri.name,r.cwQ.toFixed(1),psx(r,'cw'),r.hwQ.toFixed(1),psx(r,'hw'),
         ((r.cwSimultF||1)*100).toFixed(0)+'%',((r.hwSimultF||1)*100).toFixed(0)+'%']);}
   }
   if(S.dr.floors.length){
     rows.push([]);
     rows.push(['[오배수 층별]','오수 DFU','오수관','잡배수 DFU','잡배수관']);
     for(const f of S.dr.floors){const r=calcFloor(f,'dr');
-      rows.push([f.name,r.sewDFU.toFixed(1),ps(r.sewPipe),r.wstDFU.toFixed(1),ps(r.wstPipe)]);}
+      rows.push([f.name,r.sewDFU.toFixed(1),psx(r,'sew'),r.wstDFU.toFixed(1),psx(r,'wst')]);}
   }
   if(S.dr.risers.length){
     rows.push([]);
     rows.push(['[오배수 입상관]','오수 DFU','오수관','오수 통기(개략)','잡배수 DFU','잡배수관','잡배수 통기(개략)']);
     for(const ri of S.dr.risers){const r=calcRiser(ri,'dr');
-      rows.push([ri.name,r.sewDFU.toFixed(1),ps(r.sewPipe),ps(r.sewVent||0),
-        r.wstDFU.toFixed(1),ps(r.wstPipe),ps(r.wstVent||0)]);}
+      rows.push([ri.name,r.sewDFU.toFixed(1),psx(r,'sew'),ps(r.sewVent||0),
+        r.wstDFU.toFixed(1),psx(r,'wst'),ps(r.wstVent||0)]);}
   }
   const cm=calcMainType('cw'),dm=calcMainType('dr');
   rows.push([]);
   rows.push(['[MAIN관]','급수','급탕','오수','오수 통기(개략)','잡배수','잡배수 통기(개략)']);
-  rows.push(['관경',ps(cm.cwPipe),ps(cm.hwPipe),ps(dm.sewPipe),ps(dm.sewVent||0),ps(dm.wstPipe),ps(dm.wstVent||0)]);
+  rows.push(['관경',psx(cm,'cw'),psx(cm,'hw'),psx(dm,'sew'),ps(dm.sewVent||0),psx(dm,'wst'),ps(dm.wstVent||0)]);
   rows.push(['유량/부하',cm.cwQ.toFixed(1)+' L/min',cm.hwQ.toFixed(1)+' L/min',
     dm.sewDFU.toFixed(1)+' DFU','',dm.wstDFU.toFixed(1)+' DFU','']);
   // 기구 총계
